@@ -16,8 +16,8 @@ type State = {
   fetchedAt: string;
 };
 
-type Tab = "today" | "times" | "alerts" | "care";
-const TABS: [Tab, string][] = [["today", "Today"], ["times", "Times"], ["alerts", "Alerts"], ["care", "Care"]];
+type Tab = "today" | "times" | "alerts" | "care" | "test";
+const TABS: [Tab, string][] = [["today", "Today"], ["times", "Times"], ["alerts", "Alerts"], ["care", "Care"], ["test", "Test"]];
 const IDLE_PAUSE_MS = 5 * 60 * 1000; // stop reading Blynk after 5 min with no taps (not while the alarm is on)
 const ALARM_POLL_S = 10;
 const SNOOZE_MS = 5 * 60 * 1000;
@@ -143,6 +143,8 @@ export default function Dashboard({ pollSeconds, deviceTz }: { pollSeconds: numb
         {tab === "times" && <Times s={s} busy={busy} deviceTz={deviceTz} zoneDiff={zoneDiff} onSave={(t) => act("times", { action: "times", times: t }, offline ? "Saved in Blynk. The dispenser takes the new times when it comes back online." : "Sent. The status line will say Times saved in a few seconds.")} />}
         {tab === "alerts" && <Alerts deviceTz={deviceTz} soundOn={soundOn} setSoundOn={(v) => { setSoundOn(v); C.setPref("sound", v); }} />}
         {tab === "care" && <Care s={s} offline={offline} busy={busy} onGive={() => act("give_now", { action: "give_now" }, "Sent. Watch the status line for the dose.")} />}
+
+        {tab === "test" && <Testing offline={!s || offline} busy={busy} onPress={(day, pos) => act(`test${day}${pos}`, { action: "test", day, pos }, `Sent: ${DAYS[day]} ${pos ? DOSE_NAMES[pos - 1] : "reset"}.`)} />}
 
         <div className="foot">
           <span>{s ? `Updated ${new Date(s.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}</span>
@@ -313,6 +315,27 @@ function Alerts({ deviceTz, soundOn, setSoundOn }: { deviceTz: string; soundOn: 
 
       <a className="btn ghost center" href="/check">Open the system check</a>
     </>
+  );
+}
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function Testing({ offline, busy, onPress }: { offline: boolean; busy: string | null; onPress: (day: number, pos: number) => void }) {
+  return (
+    <section className="card">
+      <p className="label">Testing: move one cup</p>
+      <p className="hint">Use with empty cups only. Pills in the sections it passes will drop into the tray.</p>
+      {DAYS.map((d, day) => (
+        <div className="testrow" key={d} role="group" aria-label={d}>
+          <b>{d}</b>
+          {[...DOSE_NAMES, "Reset"].map((n, i) => (
+            <button key={n} className="btn ghost" disabled={offline || busy !== null} aria-label={`${d} ${n}`} onClick={() => onPress(day, (i + 1) % 4)}>
+              {["Morn", "Noon", "Night", "Reset"][i]}
+            </button>
+          ))}
+        </div>
+      ))}
+    </section>
   );
 }
 

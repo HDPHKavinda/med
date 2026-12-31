@@ -19,7 +19,7 @@ export async function POST(req: Request) {
   if (!sameOrigin(req)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   if (!(await isLoggedIn())) return NextResponse.json({ error: "Please log in again." }, { status: 401 });
 
-  let body: { action?: string; times?: number[] };
+  let body: { action?: string; times?: number[]; day?: number; pos?: number };
   try {
     body = await req.json();
   } catch {
@@ -30,6 +30,13 @@ export async function POST(req: Request) {
     if (body.action === "taken" || body.action === "give_now") {
       if (!(await isOnline())) return NextResponse.json({ error: "The dispenser is offline, so it can't hear this right now." }, { status: 409 });
       await press(body.action === "taken" ? PINS.taken : PINS.giveNow);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "test") {
+      const day = Number(body.day), pos = Number(body.pos);
+      if (!Number.isInteger(day) || day < 0 || day > 6 || !Number.isInteger(pos) || pos < 0 || pos > 3) return NextResponse.json({ error: "Bad request" }, { status: 400 });
+      if (!(await isOnline())) return NextResponse.json({ error: "The dispenser is offline, so it can't hear this right now." }, { status: 409 });
+      await updatePin(process.env.TEST_PIN || "V8", `p${day + 1}${pos}`);
       return NextResponse.json({ ok: true });
     }
     if (body.action === "times") {

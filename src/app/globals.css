@@ -98,3 +98,5 @@ dialog .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-t
 .small { min-height: 40px; font-size: 14px; padding: 6px 12px; width: auto; }
 .sel { width: 100%; font-size: 16px; min-height: 46px; padding: 8px 10px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--bg); color: var(--ink); }
 .servos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.testrow { display: grid; grid-template-columns: 38px repeat(4, 1fr); gap: 6px; align-items: center; margin-top: 6px; }
+.testrow .btn { min-height: 44px; padding: 0; font-size: 13px; width: 100%; }
