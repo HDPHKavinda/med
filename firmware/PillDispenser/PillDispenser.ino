@@ -41,7 +41,6 @@ const int SERVO_TRIM[7] = {0, 0, 0, 0, 0, 0, 0};
 
 // ====================== PINS (Monday 12->23, Wednesday 14->19) =============
 const int servoPins[7] = {23, 13, 19, 27, 26, 25, 33};   // Mon..Sun
-const int BTN_HOUR = 32, BTN_MIN = 4, BTN_SAVE = 16;      // other leg to 3V3
 const int BUZZER_PIN = 18, LED_PIN = 2;
 
 // ====================== BLYNK VIRTUAL PINS ============================
@@ -59,7 +58,6 @@ const int MIN_GAP_MIN    = 60;   // doses must be at least this far apart
 
 enum SlotState : uint8_t { SLOT_EMPTY = 0, SLOT_LOADED = 1, SLOT_CHECK = 2 };
 enum ActionType { ACT_NONE, ACT_DISPENSE, ACT_MISSED, ACT_MISSED_DAYS, ACT_BLOCKED, ACT_NOT_LOADED };
-enum Press { P_NONE, P_SHORT, P_LONG, P_REPEAT };
 
 struct Action { ActionType type; int slot; int count; };
 
@@ -186,22 +184,21 @@ bool alarmOn = false;
 int alarmSlot = 0;
 unsigned long alarmStart = 0;
 
-// editing with the buttons: page 0 day, 1 clock, 2..4 dose times
-int editPage = 0, editDay = 0, editClock = 480;
-int16_t editDose[3];
-
 // times arriving from the app
 int16_t appDose[3];
 bool appDosePending = false;
 unsigned long appDoseAt = 0;
 
 String statusText = "Starting";
+String pendingTest = "";   // test asked for by the web app (V8)
 unsigned long noteUntil = 0;
 
 void saveStore() { prefs.putBytes("st", &st, sizeof(st)); }
 
-int32_t today()     { return (int32_t)(((int64_t)time(nullptr) + UTC_OFFSET_SECONDS) / 86400); }
-int     minuteNow() { return (int)((((int64_t)time(nullptr) + UTC_OFFSET_SECONDS) % 86400) / 60); }
+int64_t testShift = 0;   // seconds added by the "monday" test command; 0 = real time, lost on restart
+int64_t localSeconds() { return (int64_t)time(nullptr) + UTC_OFFSET_SECONDS + testShift; }
+int32_t today()     { return (int32_t)(localSeconds() / 86400); }
+int     minuteNow() { return (int)((localSeconds() % 86400) / 60); }
 
 String hhmm(int m) { char b[8]; snprintf(b, sizeof(b), "%02d:%02d", m / 60, m % 60); return String(b); }
 
@@ -275,8 +272,19 @@ void moveServo(int d, int target) {
   st.servoPos[d] = target;
 }
 
+int alarmCup = 0;   // weekday of the cup that gave the dose now alarming
+
+// After the night (3rd) dose is finished, turn that cup back to 0
+void closeCupAfterLastDose() {
+  if (alarmSlot != 2) return;
+  moveServo(alarmCup, 0);
+  servos[alarmCup].detach();
+  saveStore();
+}
+
 void dispense(int slot, bool early) {
   int wd = weekdayOf(today());
+  alarmCup = wd;
   show("Medicine Time!", String(DAY_NAME[wd]) + " " + DOSE_NAME[slot]);
 
   // Saved as "check" first: if power fails half way it will never be given twice
@@ -304,7 +312,7 @@ void dispense(int slot, bool early) {
 }
 
 void giveNextNow() {
-  if (!clockReady) { note("Set clock first", "Press SAVE"); return; }
+  if (!clockReady) { note("Clock not set", "Wait for WiFi"); return; }
   if (alarmOn || mode != MODE_NORMAL) return;
   int s = nextLoadedToday(st, today());
   if (s < 0) { note("No dose ready", "in today's cup"); setStatus("No dose ready in today's cup"); return; }
@@ -319,11 +327,12 @@ void confirmTaken(const char* from) {
   notifyPhone("dose_taken", String(DOSE_NAME[alarmSlot]) + " medicine confirmed (" + from + ")");
   setStatus(String(DOSE_NAME[alarmSlot]) + " dose taken at " + hhmm(minuteNow()));
   note("Thank you!", "Dose confirmed");
+  closeCupAfterLastDose();
 }
 
 // ====================== REFILL ========================================
 void startRefill() {
-  if (!clockReady) { note("Set clock first", "Press SAVE"); return; }
+  if (!clockReady) { note("Clock not set", "Wait for WiFi"); return; }
   alarmOn = false;
   memset(st.slot, SLOT_EMPTY, sizeof(st.slot));
   saveStore();
@@ -353,94 +362,6 @@ void clearChecks() {
   note(n ? "Cups checked" : "Nothing to clear", "");
 }
 
-// ====================== BUTTONS =======================================
-struct Button { int pin; bool stable, last; unsigned long changed, downAt, repeatAt; bool longDone; };
-Button btn[3] = {{BTN_HOUR}, {BTN_MIN}, {BTN_SAVE}};
-
-Press readButton(int i) {
-  Button& b = btn[i];
-  bool raw = digitalRead(b.pin) == HIGH;
-  unsigned long now = millis();
-  if (raw != b.last) { b.last = raw; b.changed = now; }
-  if (now - b.changed > 40 && raw != b.stable) {
-    b.stable = raw;
-    if (raw) { b.downAt = now; b.repeatAt = now + 600; b.longDone = false; }
-    else if (!b.longDone) return P_SHORT;
-  }
-  if (b.stable && mode == MODE_EDIT && i < 2 && now >= b.repeatAt) {   // hold to run fast
-    b.repeatAt = now + 120; b.longDone = true; return P_REPEAT;
-  }
-  if (b.stable && mode != MODE_EDIT && !b.longDone && now - b.downAt > 3000) { b.longDone = true; return P_LONG; }
-  return P_NONE;
-}
-
-void showEdit() {
-  if (editPage == 0)      show("Set day:", String(DAY_NAME[editDay]) + "  (HOUR btn)");
-  else if (editPage == 1) show("Set clock:", hhmm(editClock));
-  else                    show(String(DOSE_NAME[editPage - 2]) + " time:", hhmm(editDose[editPage - 2]));
-}
-
-void startEdit() {
-  mode = MODE_EDIT; modeSince = millis();
-  editPage = clockFromInternet ? 2 : 0;
-  if (clockReady) { editDay = weekdayOf(today()); editClock = minuteNow(); }
-  memcpy(editDose, st.doseMin, sizeof(editDose));
-  showEdit();
-}
-
-void setClockByHand(int wd, int minute) {
-  // 5 January 2026 is a Monday, day 20458
-  int64_t t = (int64_t)(20458 + wd) * 86400 + minute * 60 - UTC_OFFSET_SECONDS;
-  struct timeval tv = {(time_t)t, 0};
-  settimeofday(&tv, nullptr);
-  clockReady = true;
-  st.lastDay = today();
-  saveStore();
-}
-
-void editNext() {
-  if (editPage == 1) setClockByHand(editDay, editClock);
-  if (editPage < 4) { editPage++; showEdit(); return; }
-  mode = MODE_NORMAL;
-  if (!timesValid(editDose)) { note("Times not saved", "Keep 1h apart", 4000); return; }
-  memcpy(st.doseMin, editDose, sizeof(editDose));
-  st.timesChangedHere = 1;
-  saveStore();
-  note("Times saved", "");
-  setStatus("Times changed on device");
-}
-
-void editChange(int step) {              // step 60 = HOUR button, 1 = MIN button
-  modeSince = millis();
-  if (editPage == 0) editDay = (editDay + 1) % 7;
-  else {
-    int v = (editPage == 1) ? editClock : editDose[editPage - 2];
-    if (step == 60) v = (v + 60) % 1440; else v = v / 60 * 60 + (v % 60 + 1) % 60;
-    if (editPage == 1) editClock = v; else editDose[editPage - 2] = v;
-  }
-  showEdit();
-}
-
-void handleButtons() {
-  for (int i = 0; i < 3; i++) {
-    Press p = readButton(i);
-    if (p == P_NONE) continue;
-    if (mode == MODE_EDIT) {
-      if (i == 2) { modeSince = millis(); editNext(); }
-      else editChange(i == 0 ? 60 : 1);
-    } else if (mode == MODE_REFILL) {
-      if (i == 2 && p == P_SHORT) finishRefill();
-    } else if (alarmOn) {
-      if (i == 2) confirmTaken("button");
-    } else if (i == 2) {
-      if (p == P_LONG) startRefill(); else startEdit();
-    } else if (p == P_LONG) {
-      if (i == 0) clearChecks(); else giveNextNow();
-    }
-  }
-  if (mode == MODE_EDIT && millis() - modeSince > 60000) { mode = MODE_NORMAL; note("Not saved", ""); }
-}
-
 // ====================== ALARM =========================================
 void handleAlarm() {
   bool on = false;
@@ -450,6 +371,7 @@ void handleAlarm() {
       alarmOn = false;
       notifyPhone("dose_missed", String(DOSE_NAME[alarmSlot]) + " medicine is in the tray but nobody confirmed it");
       setStatus(String(DOSE_NAME[alarmSlot]) + " dose NOT confirmed");
+      closeCupAfterLastDose();
     } else if (t < 60000 || t % 120000 < 10000) {   // 1 minute, then 10 s every 2 minutes
       on = (t / 400) % 2 == 0;
     }
@@ -531,6 +453,7 @@ BLYNK_WRITE(V1) { timeFromApp(1, param[0].asStr()); }
 BLYNK_WRITE(V2) { timeFromApp(2, param[0].asStr()); }
 BLYNK_WRITE(V4) { if (param.asInt() == 1) confirmTaken("app"); }
 BLYNK_WRITE(V6) { if (param.asInt() == 1) giveNextNow(); }
+BLYNK_WRITE(V8) { pendingTest = param.asStr(); }   // "beep", "led", "lcd", "servo1".."servo7"
 
 void handleAppTimes() {                   // waits 3 s so all three can arrive
   if (!appDosePending || millis() - appDoseAt < 3000) return;
@@ -551,12 +474,12 @@ void handleScreen() {
   if (mode == MODE_REFILL) {
     int nextI = 0;
     while (nextI < 3 && minuteNow() >= st.doseMin[nextI]) nextI++;
-    if (nextI == 0 || !flip) show("Fill cups, then", "press SAVE");
+    if (nextI == 0 || !flip) show("Fill cups, then", "Tap Save in app");
     else show(String(DAY_NAME[weekdayOf(today())]) + ": leave empty", nextI == 3 ? "all 3 sections" : nextI == 2 ? "Morning + Aftern" : "Morning");
     return;
   }
-  if (alarmOn) { show("Take medicine!", flip ? String("Press SAVE") : String(DOSE_NAME[alarmSlot]) + " dose"); return; }
-  if (!clockReady) { show("Clock not set", flip ? "Press SAVE" : (WiFi.status() == WL_CONNECTED ? "Getting time..." : "No WiFi")); return; }
+  if (alarmOn) { show("Take medicine!", flip ? String("Tap I took it") : String(DOSE_NAME[alarmSlot]) + " dose"); return; }
+  if (!clockReady) { show("Clock not set", flip ? "Waiting..." : (WiFi.status() == WL_CONNECTED ? "Getting time..." : "No WiFi")); return; }
   String top = String(DAY_NAME[weekdayOf(today())]) + " " + hhmm(minuteNow());
   top += Blynk.connected() ? "  Online" : "  Offline";
   if (countState(st, SLOT_CHECK) && flip) {
@@ -570,7 +493,7 @@ void handleScreen() {
 
 // ====================== SERIAL TEST COMMANDS (115200 baud) ============
 void printHelp() {
-  Serial.println("Commands: status | test (EMPTY cups first!) | servo <1-7> <0-180> | buttons | beep | wifi | help");
+  Serial.println("Commands: status | test (EMPTY cups first!) | servo <1-7> <0-180> | refill | save | clear | monday | real | beep | wifi | help");
 }
 
 void handleSerial() {
@@ -588,6 +511,7 @@ void handleSerial() {
         for (int i = 0; i < 3; i++) Serial.print(st.slot[d][i] == SLOT_LOADED ? "full  " : st.slot[d][i] == SLOT_CHECK ? "CHECK  " : "empty  ");
         Serial.println();
       }
+      Serial.println("Dose times: " + hhmm(st.doseMin[0]) + " " + hhmm(st.doseMin[1]) + " " + hhmm(st.doseMin[2]));
       Serial.println("Next: " + nextDoseText());
     } else if (line == "test" || sscanf(line.c_str(), "servo %d %d", &n, &a) == 2) {
       if (line == "test") {
@@ -599,19 +523,32 @@ void handleSerial() {
           moveServo(d, 0);
           servos[d].detach();
         }
-        Serial.println("Test finished. Hold SAVE for 3 s to refill.");
+        Serial.println("Test finished. Type refill to refill.");
       } else if (n >= 1 && n <= 7 && a >= 0 && a <= 180) {
         for (int i = 0; i < 3; i++) st.slot[n - 1][i] = SLOT_EMPTY;
         moveServo(n - 1, a); servos[n - 1].detach();
         Serial.println("Servo " + String(n) + " at " + String(a));
       } else Serial.println("Use: servo <1-7> <0-180>");
       saveStore();
-    } else if (line == "buttons") {
-      Serial.println("Press each button now (10 s)");
-      for (int k = 0; k < 40; k++) {
-        Serial.printf("HOUR=%d MIN=%d SAVE=%d\n", digitalRead(BTN_HOUR), digitalRead(BTN_MIN), digitalRead(BTN_SAVE));
-        delay(250);
-      }
+    } else if (line == "refill") {        // no buttons fitted: these replace them
+      if (mode == MODE_NORMAL) { startRefill(); if (mode == MODE_REFILL) Serial.println("Cups closed. Fill them, then type save."); }
+    } else if (line == "save") {
+      if (mode == MODE_REFILL) finishRefill(); else Serial.println("Type refill first.");
+    } else if (line == "monday" && clockReady && mode == MODE_NORMAL) {   // pretend it is Monday, 30 min before the first dose
+      testShift = 0;
+      int32_t d = today() + (7 - weekdayOf(today())) % 7;
+      testShift = (int64_t)d * 86400 + max(0, st.doseMin[0] - 30) * 60 - localSeconds();
+      alarmOn = false; st.lastDay = today();
+      for (int i = 0; i < 3; i++) { st.slot[0][i] = SLOT_LOADED; st.doneDay[i] = -1; }
+      saveStore();
+      setStatus("TEST: Monday, 3 doses loaded");
+    } else if (line == "real") {
+      testShift = 0; alarmOn = false; st.lastDay = today();
+      for (int i = 0; i < 3; i++) st.doneDay[i] = -1;
+      saveStore();
+      setStatus("Test ended, real time");
+    } else if (line == "clear") {
+      clearChecks();
     } else if (line == "beep") {
       digitalWrite(BUZZER_PIN, HIGH); digitalWrite(LED_PIN, HIGH); delay(500);
     } else if (line == "wifi") {
@@ -622,11 +559,54 @@ void handleSerial() {
   }
 }
 
+void handleTest() {
+  if (pendingTest.length() == 0) return;
+  String c = pendingTest; pendingTest = "";
+  if (Blynk.connected()) Blynk.virtualWrite(V8, "");
+  // Refill, save and clear from the app (no buttons fitted, no computer needed)
+  if (c == "refill") { if (mode == MODE_NORMAL) startRefill(); return; }
+  if (c == "save")   { if (mode == MODE_REFILL) finishRefill(); else setStatus("Tap Refill first"); return; }
+  if (c == "clear")  { if (mode == MODE_NORMAL && !alarmOn) clearChecks(); return; }
+  if (alarmOn || mode != MODE_NORMAL) { setStatus("Test skipped: dispenser is busy"); return; }
+  if (c == "beep") {
+    digitalWrite(BUZZER_PIN, HIGH); digitalWrite(LED_PIN, HIGH); delay(1000);
+    digitalWrite(BUZZER_PIN, LOW);  digitalWrite(LED_PIN, LOW);
+    setStatus("Test done: beep");
+  } else if (c == "led") {
+    for (int i = 0; i < 6; i++) { digitalWrite(LED_PIN, i % 2 == 0); delay(300); }
+    digitalWrite(LED_PIN, LOW);
+    setStatus("Test done: light");
+  } else if (c == "lcd") {
+    note("Web test OK", "Screen works", 3000);
+    setStatus("Test done: screen");
+  } else if (c.length() == 3 && c[0] == 'p') {    // "p<day 1-7><0 reset | 1-3 dose>" from the Test tab
+    int d = c[1] - '1', k = c[2] - '0';
+    if (d < 0 || d > 6 || k < 0 || k > 3) return;
+    for (int i = 0; i < k; i++) st.slot[d][i] = SLOT_EMPTY;   // sections passed over have dropped
+    moveServo(d, k == 0 ? 0 : SECTION_ANGLE[k - 1]);
+    servos[d].detach();
+    saveStore();
+    digitalWrite(BUZZER_PIN, HIGH); delay(120); digitalWrite(BUZZER_PIN, LOW);
+    setStatus(String("Test: ") + DAY_NAME[d] + " " + (k == 0 ? "reset" : DOSE_NAME[k - 1]));
+  } else if (c.startsWith("servo")) {
+    int d = c.substring(5).toInt() - 1;
+    if (d < 0 || d > 6) return;
+    for (int i = 0; i < 3; i++) st.slot[d][i] = SLOT_EMPTY;   // same as the serial test: refill this cup after
+    saveStore();
+    show("Servo test", DAY_NAME[d]);
+    moveServo(d, 0);
+    for (int i = 0; i < 3; i++) { moveServo(d, SECTION_ANGLE[i]); delay(400); }
+    moveServo(d, 0);
+    servos[d].detach();
+    saveStore();
+    setStatus(String("Test done: ") + DAY_NAME[d] + " servo, refill this cup");
+  }
+}
+
 // ====================== SETUP AND LOOP ================================
 void setup() {
   Serial.begin(115200);
   pinMode(BUZZER_PIN, OUTPUT); pinMode(LED_PIN, OUTPUT);
-  for (int i = 0; i < 3; i++) pinMode(btn[i].pin, INPUT_PULLDOWN);   // no resistors needed
 
   Wire.begin(21, 22);
   uint8_t addr = i2cFound(0x27) ? 0x27 : i2cFound(0x3F) ? 0x3F : 0;
@@ -649,11 +629,11 @@ void setup() {
 }
 
 void loop() {
-  handleButtons();
   handleAlarm();
   handleSchedule();
   handleNetwork();
   handleAppTimes();
+  handleTest();
   handleSerial();
   handleScreen();
   delay(5);
