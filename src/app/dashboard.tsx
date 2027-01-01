@@ -325,6 +325,7 @@ function Testing({ offline, busy, onPress }: { offline: boolean; busy: string | 
     <section className="card">
       <p className="label">Testing: move one cup</p>
       <p className="hint">Use with empty cups only. Pills in the sections it passes will drop into the tray.</p>
+      <a className="btn ghost center" href="/simulation.html">Simulation</a>
       {DAYS.map((d, day) => (
         <div className="testrow" key={d} role="group" aria-label={d}>
           <b>{d}</b>
