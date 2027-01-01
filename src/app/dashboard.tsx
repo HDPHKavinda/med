@@ -142,7 +142,7 @@ export default function Dashboard({ pollSeconds, deviceTz }: { pollSeconds: numb
         {tab === "today" && <Today s={s} waiting={waiting} offline={offline} busy={busy} onTaken={taken} deviceTz={deviceTz} zoneDiff={zoneDiff} />}
         {tab === "times" && <Times s={s} busy={busy} deviceTz={deviceTz} zoneDiff={zoneDiff} onSave={(t) => act("times", { action: "times", times: t }, offline ? "Saved in Blynk. The dispenser takes the new times when it comes back online." : "Sent. The status line will say Times saved in a few seconds.")} />}
         {tab === "alerts" && <Alerts deviceTz={deviceTz} soundOn={soundOn} setSoundOn={(v) => { setSoundOn(v); C.setPref("sound", v); }} />}
-        {tab === "care" && <Care s={s} offline={offline} busy={busy} onGive={() => act("give_now", { action: "give_now" }, "Sent. Watch the status line for the dose.")} />}
+        {tab === "care" && <Care s={s} offline={offline} busy={busy} onGive={() => act("give_now", { action: "give_now" }, "Sent. Watch the status line for the dose.")} onCups={(a) => act(a, { action: a }, a === "refill" ? "Sent. Wait for all cups to close, fill them, then tap Save." : a === "save" ? "Sent. The status line will say Refilled." : "Sent. Missed doses are cleared.")} />}
 
         {tab === "test" && <Testing offline={!s || offline} busy={busy} onPress={(day, pos) => act(`test${day}${pos}`, { action: "test", day, pos }, `Sent: ${DAYS[day]} ${pos ? DOSE_NAMES[pos - 1] : "reset"}.`)} />}
 
@@ -168,7 +168,7 @@ export default function Dashboard({ pollSeconds, deviceTz }: { pollSeconds: numb
           {soundOn && soundBlocked && <button className="btn ghost" onClick={() => { C.unlockSound(); setSoundBlocked(!C.beepBurst()); }}>Tap to turn the alarm sound on</button>}
           <button className="btn primary" disabled={busy !== null || offline} onClick={taken}>{busy === "taken" ? "Sending…" : "I took it"}</button>
           <button className="btn ghost" onClick={() => setSnoozeUntil(Date.now() + SNOOZE_MS)}>Snooze 5 minutes</button>
-          {offline && <p className="hint">The dispenser is offline. Press SAVE on the dispenser to confirm.</p>}
+          {offline && <p className="hint">The dispenser is offline, so it can&apos;t be confirmed from here until it reconnects.</p>}
         </div>
       )}
     </div>
@@ -340,8 +340,9 @@ function Testing({ offline, busy, onPress }: { offline: boolean; busy: string | 
   );
 }
 
-function Care({ s, offline, busy, onGive }: { s: State | null; offline: boolean; busy: string | null; onGive: () => void }) {
+function Care({ s, offline, busy, onGive, onCups }: { s: State | null; offline: boolean; busy: string | null; onGive: () => void; onCups: (a: "refill" | "save" | "clear") => void }) {
   const dlg = useRef<HTMLDialogElement>(null);
+  const off = !s || offline || busy !== null;
   return (
     <>
       <section className="card">
@@ -354,11 +355,25 @@ function Care({ s, offline, busy, onGive }: { s: State | null; offline: boolean;
       </section>
 
       <section className="card">
-        <p className="label">On the dispenser itself</p>
+        <p className="label">Refill the cups</p>
+        <p style={{ margin: "0 0 10px" }}>1. Tap Refill and wait for all cups to close. 2. Put the pills in. 3. Tap Save.</p>
+        <div className="row2">
+          <button className="btn ghost" disabled={off} onClick={() => onCups("refill")}>Refill</button>
+          <button className="btn primary" disabled={off} onClick={() => onCups("save")}>Save</button>
+        </div>
+        <p className="hint">No doses drop between Refill and Save, so always finish with Save.</p>
+      </section>
+
+      <section className="card">
+        <p className="label">Missed doses</p>
+        <p style={{ margin: "0 0 10px" }}>Take the pills out of the cup by hand, then tap Clear missed.</p>
+        <button className="btn ghost" disabled={off} onClick={() => onCups("clear")}>Clear missed</button>
+      </section>
+
+      <section className="card">
+        <p className="label">Good to know</p>
         <ul className="plain">
-          <li><b>Refill:</b> hold SAVE for 3 seconds, fill the cups as the screen says, then press SAVE once.</li>
-          <li><b>Missed doses:</b> take them out by hand, then hold HOUR for 3 seconds to clear them.</li>
-          <li><b>Confirm a dose:</b> press SAVE while the alarm is on.</li>
+          <li><b>Confirm a dose:</b> tap <b>I took it</b> while the alarm is on.</li>
           <li>Pills still drop on time when the internet is down.</li>
         </ul>
       </section>

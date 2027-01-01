@@ -39,6 +39,11 @@ export async function POST(req: Request) {
       await updatePin(process.env.TEST_PIN || "V8", `p${day + 1}${pos}`);
       return NextResponse.json({ ok: true });
     }
+    if (body.action === "refill" || body.action === "save" || body.action === "clear") {
+      if (!(await isOnline())) return NextResponse.json({ error: "The dispenser is offline, so it can't hear this right now." }, { status: 409 });
+      await updatePin(process.env.TEST_PIN || "V8", body.action);
+      return NextResponse.json({ ok: true });
+    }
     if (body.action === "times") {
       const t = (body.times ?? []).map(Number);
       const problem = timesProblem(t);
